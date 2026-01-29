@@ -1,0 +1,96 @@
+# docker-compose.yml
+# Next.js Code Intelligence MCP Server
+# PostgreSQL 16 with pgvector, Apache AGE, and optimized memory settings
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: code-intel-db
+    environment:
+      POSTGRES_DB: code_intel
+      POSTGRES_USER: code_intel
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-localdev}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./sql/init-age.sql:/docker-entrypoint-initdb.d/02-init-age.sql:ro
+    ports:
+      - "5432:5432"
+    shm_size: 2g
+    deploy:
+      resources:
+        limits:
+          memory: 12G
+        reservations:
+          memory: 8G
+    command: >
+      postgres
+      -c shared_buffers=4GB
+      -c effective_cache_size=10GB
+      -c work_mem=256MB
+      -c maintenance_work_mem=1GB
+      -c max_worker_processes=8
+      -c max_parallel_workers_per_gather=4
+      -c max_parallel_workers=8
+      -c synchronous_commit=off
+      -c fsync=off
+      -c full_page_writes=off
+      -c checkpoint_timeout=30min
+      -c checkpoint_completion_target=0.9
+      -c max_wal_size=4GB
+      -c wal_level=minimal
+      -c max_wal_senders=0
+      -c random_page_cost=1.1
+      -c effective_io_concurrency=200
+      -c huge_pages=try
+      -c wal_buffers=64MB
+      -c default_statistics_target=200
+      -c log_statement=none
+      -c log_duration=off
+      -c log_min_duration_statement=1000
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U code_intel -d code_intel"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  code-intel:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: code-intel
+    stdin_open: true
+    tty: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=postgresql://code_intel:${DB_PASSWORD:-localdev}@postgres:5432/code_intel
+      - OLLAMA_HOST=http://host.docker.internal:11434
+      - WORKSPACE=/workspace
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-nomic-embed-text}
+      - SUMMARY_MODEL=${SUMMARY_MODEL:-qwen2.5-coder:7b}
+    volumes:
+      # Mount your projects directory (read-only for safety)
+      - ${PROJECTS_DIR:-~/projects}:/workspace:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 512M
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+    name: code-intel-postgres-data
+
+networks:
+  default:
+    name: code-intel-network
